@@ -112,11 +112,18 @@ again. It is small, but it is not zero, and there is no reason to spend it befor
 One contract release: tested on testnet first (free), then one mainnet factory redeploy,
 funded by the award.
 
-- [ ] **Wallet `upgrade(new_wasm_hash)`, authorised only by that wallet's own signers**
+- [x] **Wallet `upgrade(new_wasm_hash)`, authorised only by that wallet's own signers**
       (`require_auth` on the wallet address, answered by `__check_auth`). **Never an operator
       key.** The current docs say to submit upgrades "using stellar CLI as operator" — building
       that would let whoever holds our admin key replace the code of every wallet and take the
       funds. That is the self-custody question reviewers will ask first.
+      **Written, not deployed** (#1170): `upgrade` in `contracts/invisible_wallet/src/lib.rs`.
+      Within the wallet's own credentials only a *full* signer may upgrade — a WebAuthn signer
+      with no spend limits. A session key (even one scoped to `upgrade` itself), a spend-limited
+      signer and an allowance spender are refused in `__check_auth` with
+      `UpgradeRequiresFullSigner`, because new code can remove whatever limited them. Tests in
+      `contracts/invisible_wallet/src/upgrade_tests.rs`. It exists only in wallets deployed from
+      the v2 factory; every wallet already deployed keeps its code and has no upgrade path.
 - [x] **Factory `set_wasm_hash(new_hash)`, admin-gated** (the admin is already fixed at
       construction). Affects only wallets deployed afterwards. **Written, not deployed:**
       added to `contracts/factory/src/lib.rs` in commit
@@ -147,6 +154,8 @@ funded by the award.
       (scan 0, 1, 2… to the first empty), and a wallet switcher on web and mobile. Ask users what
       they want it for first — separating savings may already be covered by the vault contract.
 - [ ] Contract tests for all of the above, including: an operator key **cannot** upgrade a wallet.
+      The upgrade part is done: `operator_guardian_and_factory_admin_cannot_upgrade_a_wallet`
+      in `contracts/invisible_wallet/src/upgrade_tests.rs` (#1170).
 - [ ] Reproducible build; update `contracts/expected-hashes.json` from the CI log.
 - [ ] Deploy the new mainnet factory; update the factory id defaults in
       `frontend/mobile/lib/network.ts` and `frontend/wallet/lib/network.ts`, and any

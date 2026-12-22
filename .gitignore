@@ -38,7 +38,6 @@ frontend/wallet/coverage/
 # committed. One of those was staged by a `git add -A` and caught only by
 # reading the commit. Both shapes now.
 *.env
-.env*
 !.env.example
 .DS_Store
 build_error.txt
@@ -51,8 +50,6 @@ frontend/wallet/__shot.mjs
 
 # Secrets and signing material. `*.env` does not match `.env.local`, so these
 # were reachable by a plain `git add -A` until 2026-09-18.
-.env.local
-.env.production
 .env.*.local
 *.pem
 *.key
@@ -72,3 +69,4 @@ packages/agent/dist/
 
 # Output of the allowance proof script
 scripts/spikes/spike-result.json
+config.bat

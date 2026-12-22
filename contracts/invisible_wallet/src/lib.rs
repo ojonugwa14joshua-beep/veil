@@ -26,6 +26,8 @@ mod operator_refusal_tests;
 mod spend_limit_tests;
 #[cfg(test)]
 mod webauthn_fixture;
+#[cfg(test)]
+mod upgrade_tests;
 use storage::{DataKey, AllowanceKey};
 pub use recovery::{PendingRecoveryStatus, RecoverySource};
 
@@ -108,6 +110,46 @@ pub enum WalletError {
     /// A key that has spend limits tried to make a call whose token movement
     /// cannot be determined, so it cannot be budgeted.
     SpendLimitUnsupportedCall   = 31,
+    /// A credential that is not a full signer of this wallet tried to
+    /// authorise `upgrade`. Replacing the wallet's code replaces every rule
+    /// the wallet enforces, so only a WebAuthn signer with no spend limits may
+    /// authorise it — never a session key, a spend-limited signer or an
+    /// allowance spender, whatever their budget. See `upgrade`.
+    UpgradeRequiresFullSigner   = 32,
+}
+
+/// The name of the wallet's own `upgrade` entrypoint, as it appears in an
+/// authorization context.
+const UPGRADE_FN: &str = "upgrade";
+
+/// Whether an authorization context is a call to this wallet's own `upgrade`.
+///
+/// Matched on both the contract and the function name: a token or any other
+/// contract that happens to export a function called `upgrade` is not this
+/// wallet's code, and is left to whatever rules already govern calls to it.
+fn is_self_upgrade(env: &Env, context: &Context) -> bool {
+    match context {
+        Context::Contract(c) => {
+            c.contract == env.current_contract_address()
+                && c.fn_name == Symbol::new(env, UPGRADE_FN)
+        }
+        _ => false,
+    }
+}
+
+/// Refuse the whole authorization if any of its contexts is a self-upgrade.
+///
+/// Used by every credential branch of `__check_auth` that does not carry the
+/// wallet's full authority. Checked over every context, before anything else
+/// in the branch, so an upgrade cannot be smuggled in next to a call the
+/// credential is allowed to make.
+fn refuse_self_upgrade(env: &Env, contexts: &Vec<Context>) -> Result<(), WalletError> {
+    for context in contexts.iter() {
+        if is_self_upgrade(env, &context) {
+            return Err(WalletError::UpgradeRequiresFullSigner);
+        }
+    }
+    Ok(())
 }
 
 #[contract]
@@ -259,6 +301,11 @@ impl InvisibleWallet {
     ) -> Result<(), WalletError> {
         // ── Branch 1: Allowance (spender address) ─────────────────────────────
         if let Ok(spender) = Address::try_from_val(&env, &signature) {
+            // An allowance moves one token within one budget; it never
+            // reaches the wallet's code. The `transfer`-only rule below
+            // already refuses it, and this says why in its own error.
+            refuse_self_upgrade(&env, &_auth_contexts)?;
+
             spender.require_auth();
 
             for context in _auth_contexts.iter() {
@@ -339,6 +386,17 @@ impl InvisibleWallet {
                     BytesN::<64>::try_from_val(&env, &parts.get(1).unwrap()),
                     u64::try_from_val(&env, &parts.get(2).unwrap()),
                 ) {
+                    // Step 0 — A session key never upgrades the wallet.
+                    //
+                    // A session key is a limited grant: one target, one
+                    // selector, a budget, an expiry. `upgrade` replaces the
+                    // code that enforces all four, so a key allowed to call it
+                    // would hold the whole wallet, not a slice of it. That is
+                    // true whatever the ACL says — including an ACL the owner
+                    // registered for this wallet and `upgrade` itself — so it
+                    // is refused here, before the ACL is consulted.
+                    refuse_self_upgrade(&env, &_auth_contexts)?;
+
                     // Step 1 — Load the ACL to obtain the registered public key.
                     let acl = session_key::get_acl(&env, &key_id)
                         .ok_or(WalletError::SignerNotAuthorized)?;
@@ -481,6 +539,14 @@ impl InvisibleWallet {
         // A key with no limits at all is unrestricted and is not touched
         // here, so no existing wallet changes behaviour.
         if policies::spend_limit::has_limits(&env, &public_key) {
+            // A limited signer may not upgrade the wallet, whatever its
+            // budget. A limit is a promise about how much this key can move;
+            // new code could drop the limit, so an upgrade authorised by the
+            // limited key would break the promise in one step. The generic
+            // refusal below (`SpendLimitUnsupportedCall`) would also stop it;
+            // this states the rule rather than leaning on the layout table.
+            refuse_self_upgrade(&env, &_auth_contexts)?;
+
             for context in _auth_contexts.iter() {
                 let Context::Contract(c) = context else {
                     // A host-function context (a contract creation) moves no
@@ -533,6 +599,45 @@ impl InvisibleWallet {
     pub fn execute(env: Env, target: Address, func: Symbol, args: Vec<Val>) {
         env.current_contract_address().require_auth();
         env.invoke_contract::<Val>(&target, &func, args);
+    }
+
+    /// Replace this wallet's code with the WASM at `new_wasm_hash`.
+    ///
+    /// **Authorised only by this wallet's own signers.** The only check is
+    /// `require_auth` on the wallet's own address, which the host answers by
+    /// calling this wallet's `__check_auth` — the same ceremony that
+    /// authorises a spend. No operator, fee payer, factory admin, guardian or
+    /// recovery key has any say: none of them can produce that
+    /// authorization, and none is consulted here. An operator who could
+    /// upgrade a wallet could take its funds, so there is deliberately no
+    /// other path.
+    ///
+    /// Within the wallet's own credentials, only a *full* signer may upgrade:
+    /// a WebAuthn signer with no spend limits. A session key, a
+    /// spend-limited signer and an allowance spender are each refused in
+    /// `__check_auth` with `UpgradeRequiresFullSigner`, because new code can
+    /// remove whatever limited them.
+    ///
+    /// The address, balances, signers and every storage entry stay as they
+    /// are; only the code behind them changes. The new code must read this
+    /// contract's storage layout (`DataKey` and friends) or existing entries
+    /// become unreadable — a mismatched upgrade can lock the wallet's signers
+    /// out of their own funds, and there is no one who can undo it.
+    ///
+    /// This exists only in wallets deployed from a factory built with this
+    /// code. Wallets already deployed do not have it and never will.
+    ///
+    /// Emits `("wallet", "upgrade")` with the new hash, so an indexer or the
+    /// owner's app can notice a code change it did not expect.
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
+        env.current_contract_address().require_auth();
+
+        env.events().publish(
+            (symbol_short!("wallet"), symbol_short!("upgrade")),
+            new_wasm_hash.clone(),
+        );
+
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
     }
 
     /// Set spending limit for a specific token and spender.

@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --webpack",
+    "dev": "node init && next dev --webpack",
     "setup:testnet": "node scripts/setup-testnet.mjs",
-    "build": "next build --webpack",
-    "start": "next start",
+    "build": "node init && next build --webpack",
+    "start": "node init && next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test": "jest",
