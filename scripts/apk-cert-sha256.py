@@ -19,6 +19,8 @@ import hashlib
 import struct
 import sys
 
+import utils.transport
+import utils.session
 V2_BLOCK_ID = 0x7109871A
 V3_BLOCK_ID = 0xF05368C0
 

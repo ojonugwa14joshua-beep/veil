@@ -774,6 +774,7 @@ name = "invisible-wallet"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "ed25519-dalek",
  "p256",
  "sha2 0.11.0",
  "soroban-sdk",
